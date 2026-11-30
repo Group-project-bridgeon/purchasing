@@ -1,6 +1,7 @@
 package middleware
 
 import (
+	"errors"
 	"strings"
 
 	"github.com/Group-project-bridgeon/purchasing/internal/actor"
@@ -14,18 +15,66 @@ const operationKey = "purchasing.operation"
 func HumanIdentity(verifier *security.Verifier) fiber.Handler {
 	return func(c *fiber.Ctx) error {
 		headers := c.Request().Header.PeekAll("Authorization")
-		if verifier != nil && len(headers) == 1 {
-			parts := strings.Fields(string(headers[0]))
-			if len(parts) == 2 && strings.EqualFold(parts[0], "Bearer") {
-				if claims, err := verifier.Verify(parts[1]); err == nil {
-					c.Locals(identityKey, claims)
-					c.SetUserContext(actor.WithID(c.UserContext(), claims.UserID))
-					return c.Next()
-				}
-			}
+		if len(headers) == 0 {
+			c.Set("WWW-Authenticate", "Bearer")
+			return c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{
+				"error": "authorization header is required",
+			})
 		}
-		c.Set("WWW-Authenticate", "Bearer")
-		return c.Status(401).JSON(fiber.Map{"error": "invalid or missing bearer token", "request_id": GetRequestID(c)})
+		if len(headers) > 1 {
+			c.Set("WWW-Authenticate", "Bearer")
+			return c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{
+				"error": "authorization header must be in Bearer {token} format",
+			})
+		}
+
+		authHeader := strings.TrimSpace(string(headers[0]))
+		if authHeader == "" {
+			c.Set("WWW-Authenticate", "Bearer")
+			return c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{
+				"error": "authorization header is required",
+			})
+		}
+
+		parts := strings.Fields(authHeader)
+		if len(parts) != 2 || !strings.EqualFold(parts[0], "Bearer") {
+			c.Set("WWW-Authenticate", "Bearer")
+			return c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{
+				"error": "authorization header must be in Bearer {token} format",
+			})
+		}
+
+		tokenString := strings.TrimSpace(parts[1])
+		if tokenString == "" {
+			c.Set("WWW-Authenticate", "Bearer")
+			return c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{
+				"error": "token is missing",
+			})
+		}
+
+		if verifier == nil {
+			c.Set("WWW-Authenticate", "Bearer")
+			return c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{
+				"error": "jwt verifier is not configured",
+			})
+		}
+
+		claims, err := verifier.Verify(tokenString)
+		if err != nil {
+			c.Set("WWW-Authenticate", "Bearer")
+			if errors.Is(err, security.ErrExpiredToken) {
+				return c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{
+					"error": "token has expired",
+				})
+			}
+			return c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{
+				"error": "invalid or malformed token",
+			})
+		}
+
+		c.Locals(identityKey, claims)
+		c.SetUserContext(actor.WithID(c.UserContext(), claims.UserID))
+		return c.Next()
 	}
 }
 
